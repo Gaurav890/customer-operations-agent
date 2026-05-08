@@ -1,4 +1,4 @@
-# Meeting Summary Agent
+# Customer Operations Agent
 
 Turns meeting transcripts into Gmail drafts, automatically. Polls Avoma for new transcriptions, extracts action items, flags escalation risk, generates a follow-up email in the PM's writing style, and pings them on Slack to review and send.
 
