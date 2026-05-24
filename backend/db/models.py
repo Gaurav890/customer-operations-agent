@@ -783,3 +783,35 @@ def get_session(token: str) -> dict | None:
 
 def delete_session(token: str) -> None:
     get_db().table("sessions").delete().eq("token", token).execute()
+
+
+# ---------------------------------------------------------------------------
+# Workspace-wide config (Avoma key, future shared secrets)
+# ---------------------------------------------------------------------------
+
+def get_app_config(key: str) -> dict | None:
+    """Return the row (ciphertext + last4 + updated_by/at) or None."""
+    res = (
+        get_db()
+        .table("app_config")
+        .select("*")
+        .eq("key", key)
+        .limit(1)
+        .execute()
+    )
+    return res.data[0] if res.data else None
+
+
+def set_app_config(key: str, value_encrypted: str, last4: str, updated_by: str | None) -> None:
+    """Upsert an encrypted config value."""
+    get_db().table("app_config").upsert({
+        "key": key,
+        "value_encrypted": value_encrypted,
+        "last4": last4,
+        "updated_by": updated_by,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }, on_conflict="key").execute()
+
+
+def clear_app_config(key: str) -> None:
+    get_db().table("app_config").delete().eq("key", key).execute()

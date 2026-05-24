@@ -150,6 +150,27 @@ export const getTeamSummary = (days = 7) =>
 export const getTeamEscalations = () =>
   request<TeamEscalationRow[]>(`/api/admin/escalations`);
 
+// Workspace Avoma key (admin only)
+export interface AvomaKeyInfo {
+  is_set: boolean;
+  last4?: string | null;
+  updated_at?: string | null;
+  updated_by?: string | null;
+  source: "db" | "env" | "none";
+}
+
+export const getAvomaKey = () =>
+  request<AvomaKeyInfo>("/api/admin/avoma-key");
+
+export const setAvomaKey = (apiKey: string) =>
+  request<{ ok: true; last4: string }>("/api/admin/avoma-key", {
+    method: "POST",
+    body: JSON.stringify({ api_key: apiKey }),
+  });
+
+export const clearAvomaKey = () =>
+  request<{ ok: true }>("/api/admin/avoma-key", { method: "DELETE" });
+
 export interface Me {
   pm_id: string;
   name: string;

@@ -59,6 +59,9 @@ from db.models import (
     clear_pm_anthropic_key,
     update_draft_status,
     override_draft_risk,
+    get_app_config,
+    set_app_config,
+    clear_app_config,
 )
 from agent.generator import generate_email
 from agent.anthropic_client import validate_anthropic_key
@@ -454,6 +457,66 @@ def admin_escalations():
     if err:
         return err
     return jsonify(get_team_escalations())
+
+
+# ---------------------------------------------------------------------------
+# Workspace Avoma API key (admin-managed)
+# ---------------------------------------------------------------------------
+
+AVOMA_KEY_NAME = "avoma_api_key"
+
+
+@app.route("/api/admin/avoma-key", methods=["GET"])
+def admin_get_avoma_key():
+    err = require_admin()
+    if err:
+        return err
+    row = get_app_config(AVOMA_KEY_NAME)
+    source = "db" if row else ("env" if os.environ.get("AVOMA_API_KEY") else "none")
+    return jsonify({
+        "is_set": bool(row),
+        "last4": (row or {}).get("last4"),
+        "updated_at": (row or {}).get("updated_at"),
+        "updated_by": (row or {}).get("updated_by"),
+        "source": source,   # "db", "env", or "none" — tells UI which key is active
+    })
+
+
+@app.route("/api/admin/avoma-key", methods=["POST"])
+def admin_set_avoma_key():
+    err = require_admin()
+    if err:
+        return err
+    from jobs.avoma_poller import validate_avoma_key, invalidate_avoma_key_cache
+    data = request.get_json() or {}
+    api_key = (data.get("api_key") or "").strip()
+    if not api_key:
+        return jsonify({"error": "missing api_key"}), 400
+
+    ok, msg = validate_avoma_key(api_key)
+    if not ok:
+        return jsonify({"error": "validation_failed", "detail": msg}), 400
+
+    last4 = api_key[-4:]
+    set_app_config(
+        key=AVOMA_KEY_NAME,
+        value_encrypted=encrypt_token(api_key),
+        last4=last4,
+        updated_by=g.pm_id,
+    )
+    invalidate_avoma_key_cache()
+    return jsonify({"ok": True, "last4": last4})
+
+
+@app.route("/api/admin/avoma-key", methods=["DELETE"])
+def admin_delete_avoma_key():
+    err = require_admin()
+    if err:
+        return err
+    from jobs.avoma_poller import invalidate_avoma_key_cache
+    clear_app_config(AVOMA_KEY_NAME)
+    invalidate_avoma_key_cache()
+    return jsonify({"ok": True})
 
 
 # ---------------------------------------------------------------------------

@@ -24,6 +24,18 @@ ALTER TABLE pms ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE
 ALTER TABLE pms ADD COLUMN IF NOT EXISTS anthropic_api_key_encrypted TEXT;
 ALTER TABLE pms ADD COLUMN IF NOT EXISTS anthropic_api_key_last4    TEXT;
 
+-- Workspace-wide config (Avoma key, future Slack tokens, etc.).
+-- Values Fernet-encrypted (same TOKEN_ENCRYPTION_KEY as PM tokens).
+-- last4 is non-sensitive and shown in the admin UI to identify the active key.
+-- Only admins (g.is_admin) may read/write these rows via the API.
+CREATE TABLE IF NOT EXISTS app_config (
+    key             TEXT PRIMARY KEY,
+    value_encrypted TEXT NOT NULL,
+    last4           TEXT,
+    updated_by      UUID REFERENCES pms(id) ON DELETE SET NULL,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Tasks board (the source of /dashboard/tasks). Statuses expanded to 5 lanes.
 CREATE TABLE IF NOT EXISTS tasks (
     id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),

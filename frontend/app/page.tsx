@@ -1,4 +1,17 @@
-export default function LandingPage() {
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+
+export default async function LandingPage() {
+  // If a session cookie exists, the user is signed in — skip the landing
+  // page and drop them straight into the app. The cookie is httpOnly so
+  // we can't read it client-side; this has to happen on the server.
+  // If the cookie is stale/invalid, the dashboard pages will surface the
+  // error and bounce back to /.
+  const cookieStore = await cookies();
+  if (cookieStore.get("session_token")?.value) {
+    redirect("/dashboard");
+  }
+
   return (
     <main className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-b from-blue-50/40 via-white to-violet-50/40 px-4">
       <div className="bg-white/80 backdrop-blur rounded-2xl shadow-sm border border-gray-200 p-10 max-w-md w-full text-center">

@@ -56,8 +56,85 @@ _auth_error_status: int | None = None
 _LAST_POLL_FILE = Path(__file__).parent / ".avoma_last_poll"
 
 
+_AVOMA_KEY_CACHE_KEY = "avoma_api_key"
+_AVOMA_KEY_CACHE_TTL_SECONDS = 60
+_avoma_key_cache: tuple[float, str | None] = (0.0, None)  # (expires_at_epoch, key)
+
+
+def _resolve_avoma_key() -> str:
+    """
+    Return the active Avoma API key. Preference:
+      1. DB row in `app_config` (admin-managed) — decrypted via Fernet.
+      2. AVOMA_API_KEY env var (legacy fallback).
+    Cached in-process for 60s so a single poll cycle doesn't hit the DB
+    on every API call.
+    """
+    global _avoma_key_cache
+    now = time.time()
+    expires_at, cached = _avoma_key_cache
+    if cached and now < expires_at:
+        return cached
+
+    # Try DB
+    try:
+        from db.models import get_app_config
+        from auth.google_oauth import decrypt_token
+        row = get_app_config(_AVOMA_KEY_CACHE_KEY)
+        if row and row.get("value_encrypted"):
+            key = decrypt_token(row["value_encrypted"])
+            _avoma_key_cache = (now + _AVOMA_KEY_CACHE_TTL_SECONDS, key)
+            return key
+    except Exception as e:
+        print(f"[avoma_poller] DB key lookup failed (falling back to env): {e}")
+
+    # Fallback to env
+    env_key = os.environ.get("AVOMA_API_KEY", "")
+    if not env_key:
+        raise RuntimeError(
+            "No Avoma API key — set one in Settings (admin) or AVOMA_API_KEY env var."
+        )
+    _avoma_key_cache = (now + _AVOMA_KEY_CACHE_TTL_SECONDS, env_key)
+    return env_key
+
+
+def invalidate_avoma_key_cache() -> None:
+    """Called by the admin endpoint after a key is set/cleared."""
+    global _avoma_key_cache
+    _avoma_key_cache = (0.0, None)
+
+
+def validate_avoma_key(candidate: str) -> tuple[bool, str]:
+    """
+    Test an Avoma API key by issuing a 1-result transcriptions list call.
+    Returns (ok, error_message). On success error is "".
+    Used by /api/admin/avoma-key on save.
+    """
+    if not candidate or not candidate.strip():
+        return False, "empty key"
+    try:
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        resp = requests.get(
+            f"{AVOMA_BASE}/transcriptions/",
+            headers={"Authorization": f"Bearer {candidate.strip()}"},
+            params={
+                "from_date": (now - timedelta(hours=1)).isoformat(),
+                "to_date": now.isoformat(),
+                "page_size": 1,
+            },
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            return True, ""
+        if resp.status_code in (401, 403):
+            return False, "Avoma rejected the key (authentication failed)."
+        return False, f"Avoma returned {resp.status_code}: {resp.text[:200]}"
+    except requests.RequestException as e:
+        return False, f"Could not reach Avoma: {e}"
+
+
 def _headers() -> dict:
-    return {"Authorization": f"Bearer {os.environ['AVOMA_API_KEY']}"}
+    return {"Authorization": f"Bearer {_resolve_avoma_key()}"}
 
 
 def _get(path: str, params: dict | None = None) -> dict | list:

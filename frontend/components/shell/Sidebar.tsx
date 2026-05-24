@@ -36,7 +36,17 @@ export default function Sidebar() {
   const [me, setMe] = useState<Me | null>(null);
 
   useEffect(() => {
-    getMe().then(setMe).catch(() => setMe(null));
+    getMe()
+      .then(setMe)
+      .catch((e) => {
+        // If the session cookie is stale/expired, bounce to the landing page.
+        // request() throws an Error whose message contains the status code.
+        if (typeof e?.message === "string" && e.message.includes("401")) {
+          window.location.href = "/";
+        } else {
+          setMe(null);
+        }
+      });
   }, []);
 
   const isActive = (href: string) =>
