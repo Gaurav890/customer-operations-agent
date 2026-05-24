@@ -2,19 +2,9 @@
 Weekly status report generator.
 Produces copy-paste text following the FleetPanda status report template.
 """
-import os
 from datetime import datetime
 
-import anthropic
-
-_client = None
-
-
-def _get_client() -> anthropic.Anthropic:
-    global _client
-    if _client is None:
-        _client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-    return _client
+from agent.anthropic_client import get_anthropic_client
 
 
 def generate_weekly_report(
@@ -26,6 +16,7 @@ def generate_weekly_report(
     week_ending: str,
     recent_meetings: list[dict],
     email_thread: str = "",
+    pm_id: str | None = None,
 ) -> str:
     """
     Generate a weekly status report following the FleetPanda template.
@@ -181,7 +172,7 @@ Next Steps / Joint Action Items
 Write the full report now. Replace all [...] placeholders with real content from the meeting data.
 Keep the milestone table row as a literal placeholder text since we don't have that data automatically."""
 
-    message = _get_client().messages.create(
+    message = get_anthropic_client(pm_id).messages.create(
         model="claude-sonnet-4-5",
         max_tokens=2048,
         messages=[{"role": "user", "content": prompt}],

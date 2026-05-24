@@ -11,7 +11,35 @@ CREATE TABLE IF NOT EXISTS pms (
     google_sub          TEXT UNIQUE,
     slack_user_id       TEXT,
     onboarding_complete BOOLEAN NOT NULL DEFAULT FALSE,
+    is_admin            BOOLEAN NOT NULL DEFAULT FALSE,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Backfill for existing deployments where the column didn't exist yet.
+ALTER TABLE pms ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- BYOK: each PM may supply their own Anthropic API key.
+-- Stored Fernet-encrypted (same TOKEN_ENCRYPTION_KEY as OAuth refresh tokens).
+-- NULL means "no key set" — backend falls back to the deployment's env-var key.
+ALTER TABLE pms ADD COLUMN IF NOT EXISTS anthropic_api_key_encrypted TEXT;
+ALTER TABLE pms ADD COLUMN IF NOT EXISTS anthropic_api_key_last4    TEXT;
+
+-- Tasks board (the source of /dashboard/tasks). Statuses expanded to 5 lanes.
+CREATE TABLE IF NOT EXISTS tasks (
+    id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    pm_id         UUID NOT NULL REFERENCES pms(id) ON DELETE CASCADE,
+    draft_id      UUID REFERENCES draft_history(id) ON DELETE SET NULL,
+    client_name   TEXT,
+    description   TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at  TIMESTAMPTZ
+);
+
+-- Replace any pre-existing CHECK on tasks.status with the new 5-lane list.
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_status_check;
+ALTER TABLE tasks ADD CONSTRAINT tasks_status_check CHECK (
+    status IN ('pending', 'in_progress', 'blocked', 'done', 'archived')
 );
 
 -- OAuth tokens — one row per PM, refresh token encrypted at rest

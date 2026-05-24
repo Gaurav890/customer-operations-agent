@@ -132,6 +132,16 @@ def _exchange_code(code: str):
     name = userinfo.get("name") or userinfo.get("given_name") or email.split("@")[0]
     google_sub = userinfo["id"]
 
+    # Domain gate: only @ALLOWED_EMAIL_DOMAIN may sign in.
+    # See docs/multi-tenant.md "Decision 2".
+    allowed_domain = os.environ.get("ALLOWED_EMAIL_DOMAIN", "fleetpanda.com").lower().strip()
+    if allowed_domain and not email.lower().endswith("@" + allowed_domain):
+        print(f"[auth] Rejected sign-in for {email} — not in @{allowed_domain}")
+        return jsonify({
+            "error": "email_domain_not_allowed",
+            "detail": f"Only @{allowed_domain} accounts can sign in.",
+        }), 403
+
     # Upsert PM record
     pm = upsert_pm(email=email, name=name, google_sub=google_sub)
 

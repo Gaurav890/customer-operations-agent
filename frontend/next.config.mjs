@@ -45,6 +45,22 @@ const nextConfig = {
         source: "/api/reports/:path*",
         destination: `${API_BASE}/api/reports/:path*`,
       },
+      // Multi-tenant additions
+      {
+        source: "/api/admin/:path*",
+        destination: `${API_BASE}/api/admin/:path*`,
+      },
+      // Per-PM BYOK settings
+      {
+        source: "/api/settings/:path*",
+        destination: `${API_BASE}/api/settings/:path*`,
+      },
+      // Specific routes only — leave /api/auth/google and /api/auth/callback/*
+      // as Next.js handlers so they can read/write cookies on the same domain.
+      {
+        source: "/api/auth/me",
+        destination: `${API_BASE}/api/auth/me`,
+      },
     ];
   },
 };

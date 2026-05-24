@@ -1,7 +1,7 @@
 import os
 from datetime import timedelta
 from pathlib import Path
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, g
 from flask_cors import CORS
 from dotenv import load_dotenv
 
@@ -25,11 +25,18 @@ CORS(
 from auth.google_oauth import auth_bp
 app.register_blueprint(auth_bp)
 
+# Session-cookie auth middleware. Runs before every non-public request and
+# attaches g.pm_id / g.is_admin. See backend/middleware/auth.py and
+# docs/multi-tenant.md ("Decision 1").
+from middleware.auth import require_session, require_admin, require_owns
+app.before_request(require_session)
+
 # DB queries
 from db.models import (
     get_style_samples,
     add_style_sample,
     delete_style_sample,
+    get_style_sample,
     get_pm_by_id,
     update_pm_slack_id,
     get_draft_history,
@@ -40,11 +47,22 @@ from db.models import (
     pm_needs_reauth,
     add_task,
     get_tasks,
+    get_task,
     update_task_status,
     get_escalation_summary,
     get_recent_meetings_for_report,
+    list_pms,
+    get_team_summary,
+    get_team_escalations,
+    delete_session,
+    set_pm_anthropic_key,
+    clear_pm_anthropic_key,
+    update_draft_status,
+    override_draft_risk,
 )
 from agent.generator import generate_email
+from agent.anthropic_client import validate_anthropic_key
+from auth.google_oauth import encrypt_token
 
 
 # ---------------------------------------------------------------------------
@@ -57,12 +75,96 @@ def health():
 
 
 # ---------------------------------------------------------------------------
+# Identity ("who am I")
+# ---------------------------------------------------------------------------
+
+@app.route("/api/auth/me", methods=["GET"])
+def me():
+    """Return the signed-in PM. Frontend uses this to gate the dashboard."""
+    last4 = g.pm.get("anthropic_api_key_last4")
+    return jsonify({
+        "pm_id": g.pm_id,
+        "name": g.pm.get("name"),
+        "email": g.pm.get("email"),
+        "is_admin": g.is_admin,
+        "onboarding_complete": g.pm.get("onboarding_complete", False),
+        "slack_user_id": g.pm.get("slack_user_id"),
+        "has_anthropic_key": bool(last4),
+        "anthropic_key_last4": last4,
+    })
+
+
+# ---------------------------------------------------------------------------
+# Per-PM Anthropic key (BYOK)
+# ---------------------------------------------------------------------------
+
+@app.route("/api/settings/anthropic-key", methods=["POST"])
+def set_anthropic_key():
+    """
+    Store the PM's Anthropic API key.
+    Body: { "api_key": "sk-ant-..." }
+    Validates with a 1-token Haiku call before saving so bad keys don't break drafts silently.
+    """
+    data = request.get_json() or {}
+    api_key = (data.get("api_key") or "").strip()
+    if not api_key:
+        return jsonify({"error": "missing api_key"}), 400
+
+    ok, err = validate_anthropic_key(api_key)
+    if not ok:
+        return jsonify({"error": "validation_failed", "detail": err}), 400
+
+    last4 = api_key[-4:]
+    set_pm_anthropic_key(
+        pm_id=g.pm_id,
+        encrypted_key=encrypt_token(api_key),
+        last4=last4,
+    )
+    return jsonify({"ok": True, "last4": last4})
+
+
+@app.route("/api/settings/anthropic-key", methods=["DELETE"])
+def delete_anthropic_key():
+    """Remove the PM's stored key. Falls back to operator env-var key going forward."""
+    clear_pm_anthropic_key(g.pm_id)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/auth/signout", methods=["POST"])
+def signout():
+    token = request.cookies.get("session_token")
+    if token:
+        delete_session(token)
+    resp = jsonify({"ok": True})
+    resp.delete_cookie("session_token", path="/")
+    resp.delete_cookie("pm_id", path="/")
+    return resp
+
+
+# ---------------------------------------------------------------------------
 # PM profile
 # ---------------------------------------------------------------------------
 
+@app.route("/api/pm/me", methods=["GET"])
+def get_pm_me():
+    pm = get_pm_by_id(g.pm_id)
+    if not pm:
+        return jsonify({"error": "not found"}), 404
+    return jsonify(pm)
+
+
+@app.route("/api/pm/me/needs-reauth", methods=["GET"])
+def needs_reauth_me():
+    return jsonify({"needs_reauth": pm_needs_reauth(g.pm_id)})
+
+
+# Legacy URLs kept for now so existing frontend keeps working.
+# They IGNORE the url-supplied pm_id and use g.pm_id.
 @app.route("/api/pm/<pm_id>", methods=["GET"])
 def get_pm(pm_id):
-    pm = get_pm_by_id(pm_id)
+    if pm_id != g.pm_id and not g.is_admin:
+        return jsonify({"error": "forbidden"}), 403
+    pm = get_pm_by_id(pm_id if g.is_admin else g.pm_id)
     if not pm:
         return jsonify({"error": "not found"}), 404
     return jsonify(pm)
@@ -70,7 +172,9 @@ def get_pm(pm_id):
 
 @app.route("/api/pm/<pm_id>/needs-reauth", methods=["GET"])
 def needs_reauth(pm_id):
-    return jsonify({"needs_reauth": pm_needs_reauth(pm_id)})
+    if pm_id != g.pm_id and not g.is_admin:
+        return jsonify({"error": "forbidden"}), 403
+    return jsonify({"needs_reauth": pm_needs_reauth(pm_id if g.is_admin else g.pm_id)})
 
 
 # ---------------------------------------------------------------------------
@@ -79,29 +183,32 @@ def needs_reauth(pm_id):
 
 @app.route("/api/samples", methods=["GET"])
 def list_samples():
-    pm_id = request.args.get("pm_id")
-    samples = get_style_samples(pm_id, meeting_type=None, limit=50)
+    samples = get_style_samples(g.pm_id, meeting_type=None, limit=50)
     return jsonify(samples)
 
 
 @app.route("/api/samples", methods=["POST"])
 def create_sample():
-    data = request.get_json()
+    data = request.get_json() or {}
     sample = add_style_sample(
-        pm_id=data["pm_id"],
+        pm_id=g.pm_id,
         meeting_type=data["meeting_type"],
         email_body=data["email_body"],
         client_name=data.get("client_name", ""),
     )
     # Mark onboarding complete once PM has ≥3 style samples (Slack is optional)
-    samples = get_style_samples(data["pm_id"], meeting_type=None, limit=50)
+    samples = get_style_samples(g.pm_id, meeting_type=None, limit=50)
     if len(samples) >= 3:
-        set_onboarding_complete(data["pm_id"])
+        set_onboarding_complete(g.pm_id)
     return jsonify(sample), 201
 
 
 @app.route("/api/samples/<sample_id>", methods=["DELETE"])
 def remove_sample(sample_id):
+    sample = get_style_sample(sample_id)
+    err = require_owns(sample)
+    if err:
+        return err
     delete_style_sample(sample_id)
     return jsonify({"ok": True})
 
@@ -112,25 +219,17 @@ def remove_sample(sample_id):
 
 @app.route("/api/style-preview", methods=["POST"])
 def style_preview():
-    data = request.get_json()
-    pm_id = data["pm_id"]
-    draft = generate_email(pm_id=pm_id, transcript=None, context=None, preview_mode=True)
+    draft = generate_email(pm_id=g.pm_id, transcript=None, context=None, preview_mode=True)
     return jsonify({"draft": draft})
 
 
 @app.route("/api/test-gmail-draft", methods=["POST"])
 def test_gmail_draft():
-    """
-    Dev-only: generates a draft using sample data and creates it in Gmail.
-    POST body: { "pm_id": "..." }
-    Returns the gmail_draft_id so you can verify it appeared in Gmail Drafts.
-    """
+    """Dev-only: build a sample Gmail draft for the signed-in PM."""
     from integrations.gmail import create_gmail_draft
-    data = request.get_json()
-    pm_id = data["pm_id"]
-    draft_body = generate_email(pm_id=pm_id, transcript=None, context=None, preview_mode=True)
+    draft_body = generate_email(pm_id=g.pm_id, transcript=None, context=None, preview_mode=True)
     gmail_draft_id = create_gmail_draft(
-        pm_id=pm_id,
+        pm_id=g.pm_id,
         to_email="raj@acmecorp.com",
         to_name="Raj",
         subject="Follow-up: FleetPanda onboarding — Acme Corp",
@@ -145,13 +244,13 @@ def test_gmail_draft():
 
 @app.route("/api/onboarding/slack", methods=["POST"])
 def onboarding_slack():
-    data = request.get_json()
-    update_pm_slack_id(data["pm_id"], data["slack_user_id"])
+    data = request.get_json() or {}
+    update_pm_slack_id(g.pm_id, data["slack_user_id"])
 
     # Set onboarding complete once PM has ≥3 style samples
-    samples = get_style_samples(data["pm_id"], meeting_type=None, limit=50)
+    samples = get_style_samples(g.pm_id, meeting_type=None, limit=50)
     if len(samples) >= 3:
-        set_onboarding_complete(data["pm_id"])
+        set_onboarding_complete(g.pm_id)
 
     return jsonify({"ok": True})
 
@@ -162,16 +261,16 @@ def onboarding_slack():
 
 @app.route("/api/history", methods=["GET"])
 def history():
-    pm_id = request.args.get("pm_id")
-    drafts = get_draft_history(pm_id, limit=50)
+    drafts = get_draft_history(g.pm_id, limit=50)
     return jsonify(drafts)
 
 
 @app.route("/api/history/<draft_id>/transcript", methods=["GET"])
 def transcript(draft_id):
     draft = get_draft_by_id(draft_id)
-    if not draft:
-        return jsonify({"error": "not found"}), 404
+    err = require_owns(draft)
+    if err:
+        return err
     return jsonify({"transcript": draft["transcript"]})
 
 
@@ -181,15 +280,12 @@ def transcript(draft_id):
 
 @app.route("/api/drafts/<draft_id>/regenerate", methods=["POST"])
 def regenerate_draft(draft_id):
-    """
-    PM provides feedback on the current draft and gets a revised version.
-    Reconstructs context from stored DB fields — no need to re-run the extractor.
-    """
-    data = request.get_json()
+    data = request.get_json() or {}
     feedback = data.get("feedback", "").strip()
     draft = get_draft_by_id(draft_id)
-    if not draft:
-        return jsonify({"error": "not found"}), 404
+    err = require_owns(draft)
+    if err:
+        return err
 
     context = {
         "client_name": draft.get("client_name", ""),
@@ -217,28 +313,57 @@ def regenerate_draft(draft_id):
 
 @app.route("/api/drafts/<draft_id>/mark-used", methods=["POST"])
 def mark_used(draft_id):
-    """
-    PM copied this draft and used it in a reply thread.
-    Body: { "was_edited": bool }  — false = used verbatim, true = made changes first
-    """
-    data = request.get_json()
+    draft = get_draft_by_id(draft_id)
+    err = require_owns(draft)
+    if err:
+        return err
+    data = request.get_json() or {}
     was_edited = bool(data.get("was_edited", False))
     mark_draft_used(draft_id, was_edited)
     return jsonify({"ok": True})
 
 
+@app.route("/api/drafts/<draft_id>/status", methods=["PATCH"])
+def patch_draft_status(draft_id):
+    """Set a draft's status directly. Used by the board drag-and-drop."""
+    draft = get_draft_by_id(draft_id)
+    err = require_owns(draft)
+    if err:
+        return err
+    data = request.get_json() or {}
+    status = data.get("status", "")
+    try:
+        update_draft_status(draft_id, status)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True})
+
+
+@app.route("/api/drafts/<draft_id>/risk", methods=["PATCH"])
+def patch_draft_risk(draft_id):
+    """Manual override of the AI-derived escalation_risk for a draft."""
+    draft = get_draft_by_id(draft_id)
+    err = require_owns(draft)
+    if err:
+        return err
+    data = request.get_json() or {}
+    risk = data.get("risk_level", "")
+    try:
+        override_draft_risk(draft_id, risk)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True})
+
+
 @app.route("/api/drafts/<draft_id>/push-to-gmail", methods=["POST"])
 def push_to_gmail(draft_id):
-    """
-    Replace the Gmail draft with the given body (after PM confirms the regenerated version).
-    """
     from integrations.gmail import update_gmail_draft
-    data = request.get_json()
-    new_body = data.get("body", "")
     draft = get_draft_by_id(draft_id)
-    if not draft:
-        return jsonify({"error": "not found"}), 404
-
+    err = require_owns(draft)
+    if err:
+        return err
+    data = request.get_json() or {}
+    new_body = data.get("body", "")
     update_gmail_draft(
         pm_id=draft["pm_id"],
         gmail_draft_id=draft["gmail_draft_id"],
@@ -257,20 +382,25 @@ def push_to_gmail(draft_id):
 
 @app.route("/api/tasks", methods=["GET"])
 def list_tasks():
-    pm_id = request.args.get("pm_id")
-    return jsonify(get_tasks(pm_id))
+    return jsonify(get_tasks(g.pm_id))
 
 
 @app.route("/api/tasks", methods=["POST"])
 def create_tasks():
-    """Create one or more tasks at once. Body: { pm_id, draft_id, client_name, descriptions: [str] }"""
-    data = request.get_json()
-    pm_id = data["pm_id"]
+    """Create one or more tasks. Body: { draft_id, client_name, descriptions: [str] }"""
+    data = request.get_json() or {}
     draft_id = data["draft_id"]
+
+    # Verify the draft is the caller's (or they're admin)
+    draft = get_draft_by_id(draft_id)
+    err = require_owns(draft)
+    if err:
+        return err
+
     client_name = data.get("client_name", "")
     descriptions = data.get("descriptions", [])
     created = [
-        add_task(pm_id=pm_id, draft_id=draft_id, client_name=client_name, description=desc)
+        add_task(pm_id=g.pm_id, draft_id=draft_id, client_name=client_name, description=desc)
         for desc in descriptions
         if desc.strip()
     ]
@@ -279,7 +409,11 @@ def create_tasks():
 
 @app.route("/api/tasks/<task_id>", methods=["PATCH"])
 def patch_task(task_id):
-    data = request.get_json()
+    task = get_task(task_id)
+    err = require_owns(task)
+    if err:
+        return err
+    data = request.get_json() or {}
     update_task_status(task_id, data["status"])
     return jsonify({"ok": True})
 
@@ -290,28 +424,55 @@ def patch_task(task_id):
 
 @app.route("/api/escalation", methods=["GET"])
 def escalation():
-    pm_id = request.args.get("pm_id")
-    return jsonify(get_escalation_summary(pm_id))
+    return jsonify(get_escalation_summary(g.pm_id))
 
 
 # ---------------------------------------------------------------------------
-# Debug / dev tools
+# Admin / team-lead endpoints
+# ---------------------------------------------------------------------------
+
+@app.route("/api/admin/team", methods=["GET"])
+def admin_team():
+    err = require_admin()
+    if err:
+        return err
+    days = int(request.args.get("days", 7))
+    return jsonify(get_team_summary(days=days))
+
+
+@app.route("/api/admin/pms", methods=["GET"])
+def admin_pms():
+    err = require_admin()
+    if err:
+        return err
+    return jsonify(list_pms())
+
+
+@app.route("/api/admin/escalations", methods=["GET"])
+def admin_escalations():
+    err = require_admin()
+    if err:
+        return err
+    return jsonify(get_team_escalations())
+
+
+# ---------------------------------------------------------------------------
+# Debug / dev tools (admin-only — these expose cross-PM state)
 # ---------------------------------------------------------------------------
 
 @app.route("/api/debug/gmail-scope", methods=["GET"])
 def debug_gmail_scope():
     """Check what Gmail scopes the stored token actually has, and test a read call."""
-    pm_id = request.args.get("pm_id")
-    if not pm_id:
-        return jsonify({"error": "pm_id required"}), 400
+    err = require_admin()
+    if err:
+        return err
+    pm_id = request.args.get("pm_id") or g.pm_id
     try:
         from auth.google_oauth import get_credentials_for_pm
         from googleapiclient.discovery import build
         creds = get_credentials_for_pm(pm_id)
         service = build("gmail", "v1", credentials=creds)
-        # Try getProfile (works with gmail.compose)
         profile = service.users().getProfile(userId="me").execute()
-        # Try messages.list — this requires gmail.readonly specifically
         service.users().messages().list(userId="me", maxResults=1).execute()
         return jsonify({
             "ok": True,
@@ -321,25 +482,24 @@ def debug_gmail_scope():
     except Exception as e:
         return jsonify({"ok": False, "error": str(e), "scopes": sorted(creds.scopes or []) if 'creds' in dir() else []})
 
+
 @app.route("/api/debug/poll-now", methods=["POST"])
 def debug_poll_now():
-    """
-    Manually trigger one Avoma poll cycle. Returns a summary of what was found/processed.
-    POST body (optional): { "hours_back": 6 }  — override lookback window
-    """
+    """Manually trigger one Avoma poll cycle."""
+    err = require_admin()
+    if err:
+        return err
     import io, contextlib
-    from jobs.avoma_poller import poll_once, _read_last_poll, _write_last_poll, LOOKBACK_BUFFER_SECONDS
+    from jobs.avoma_poller import poll_once, _write_last_poll, LOOKBACK_BUFFER_SECONDS
     from datetime import datetime, timezone, timedelta
 
     data = request.get_json(silent=True) or {}
     hours_back = int(data.get("hours_back", 0))
 
     if hours_back:
-        # Temporarily push last_poll back so we look further
         fake_last = datetime.now(timezone.utc) - timedelta(hours=hours_back) + timedelta(seconds=LOOKBACK_BUFFER_SECONDS)
         _write_last_poll(fake_last)
 
-    # Capture stdout from poll_once
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         try:
@@ -352,11 +512,11 @@ def debug_poll_now():
 
 @app.route("/api/debug/avoma-transcriptions", methods=["GET"])
 def debug_avoma_transcriptions():
-    """
-    Show raw Avoma /transcriptions/ results for the last N hours (default 6).
-    GET ?hours=6
-    """
-    from jobs.avoma_poller import _get, LOOKBACK_BUFFER_SECONDS
+    """Show raw Avoma /transcriptions/ results for the last N hours (default 6)."""
+    err = require_admin()
+    if err:
+        return err
+    from jobs.avoma_poller import _get
     from datetime import datetime, timezone, timedelta
 
     hours = int(request.args.get("hours", 6))
@@ -375,7 +535,6 @@ def debug_avoma_transcriptions():
     transcriptions = data.get("results", data) if isinstance(data, dict) else data
     summary = []
     for t in transcriptions:
-        from jobs.avoma_poller import _get as avoma_get
         uuid = t.get("meeting_uuid") or t.get("uuid", "")
         speakers = [s.get("email", "") for s in t.get("speakers", []) if s.get("email")]
         summary.append({
@@ -395,20 +554,17 @@ def debug_avoma_transcriptions():
 @app.route("/api/reports/weekly", methods=["POST"])
 def weekly_report():
     from agent.report_generator import generate_weekly_report
-    data = request.get_json()
-    pm_id = data["pm_id"]
+    data = request.get_json() or {}
     client_name = data["client_name"]
     week_ending = data.get("week_ending", "")
 
-    pm = get_pm_by_id(pm_id)
+    pm = get_pm_by_id(g.pm_id)
     if not pm:
         return jsonify({"error": "PM not found"}), 404
 
-    # Pull meetings from the past 14 days (this week + last week)
-    recent_meetings = get_recent_meetings_for_report(pm_id, client_name, days=14)
+    recent_meetings = get_recent_meetings_for_report(g.pm_id, client_name, days=14)
     manual_email_thread = data.get("email_thread", "")
 
-    # Use client_company / contact info from most recent meeting if available
     client_company = ""
     contact_name = client_name
     client_email = ""
@@ -417,11 +573,9 @@ def weekly_report():
         contact_name = recent_meetings[0].get("client_name") or client_name
         client_email = recent_meetings[0].get("client_email") or ""
 
-    # Auto-pull current week's emails with this client (Mon → today)
-    # Requires gmail.readonly scope — fails silently if not yet re-authorized
     from datetime import date
     today = date.today()
-    week_start = (today - timedelta(days=today.weekday())).isoformat()  # Monday
+    week_start = (today - timedelta(days=today.weekday())).isoformat()
     week_end = today.isoformat()
 
     auto_gmail_thread = ""
@@ -429,7 +583,7 @@ def weekly_report():
         try:
             from integrations.gmail import get_emails_with_client
             emails = get_emails_with_client(
-                pm_id=pm_id,
+                pm_id=g.pm_id,
                 client_email=client_email,
                 after_date=week_start,
                 before_date=week_end,
@@ -443,7 +597,6 @@ def weekly_report():
         except Exception as e:
             print(f"[weekly_report] Gmail email fetch failed (non-fatal): {e}")
 
-    # Combine: auto-pulled Gmail + manually pasted (manual takes priority at the end)
     combined_email_thread = "\n\n---\n\n".join(filter(None, [auto_gmail_thread, manual_email_thread]))
 
     report_text = generate_weekly_report(
@@ -455,6 +608,7 @@ def weekly_report():
         week_ending=week_ending,
         recent_meetings=recent_meetings,
         email_thread=combined_email_thread,
+        pm_id=g.pm_id,
     )
     return jsonify({"report_text": report_text})
 

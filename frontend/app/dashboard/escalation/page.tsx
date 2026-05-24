@@ -1,46 +1,35 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import Nav from "@/components/Nav";
+import { useEffect, useMemo, useState } from "react";
+import { SubNav, StatusPill } from "@/components/shell/SubNav";
+import { KanbanBoard, KanbanColumn } from "@/components/shell/Kanban";
+import { useDrawer } from "@/components/shell/DrawerContext";
+import { getEscalation, updateDraftRisk, EscalationRow, RiskLevel } from "@/lib/api";
 
 function getCookie(name: string): string | undefined {
   if (typeof document === "undefined") return undefined;
-  return document.cookie
-    .split("; ")
-    .find((row) => row.startsWith(`${name}=`))
-    ?.split("=")[1];
+  return document.cookie.split("; ").find((r) => r.startsWith(`${name}=`))?.split("=")[1];
 }
 
-interface EscalationRow {
-  id: string;
-  client_name: string;
-  client_company?: string;
-  meeting_type: string;
-  meeting_date: string;
-  escalation_risk: "high" | "medium" | "low" | "healthy" | "unknown";
-  risk_signals?: string[];
-  sentiment_summary?: string;
-}
-
-const RISK_CONFIG = {
-  high:    { dot: "🔴", label: "High",    bg: "bg-red-50",    border: "border-red-200",    text: "text-red-800"    },
-  medium:  { dot: "🟡", label: "Medium",  bg: "bg-amber-50",  border: "border-amber-200",  text: "text-amber-800"  },
-  low:     { dot: "🟡", label: "Low",     bg: "bg-amber-50",  border: "border-amber-200",  text: "text-amber-800"  },
-  healthy: { dot: "🟢", label: "Healthy", bg: "bg-green-50",  border: "border-green-200",  text: "text-green-800"  },
-  unknown: { dot: "⚪", label: "Unknown", bg: "bg-gray-50",   border: "border-gray-200",   text: "text-gray-600"   },
-};
+type View = "list" | "board";
 
 export default function EscalationPage() {
+  const drawer = useDrawer();
   const [rows, setRows] = useState<EscalationRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [view, setView] = useState<View>("board");
 
   useEffect(() => {
     const id = getCookie("pm_id") || "";
-    if (!id) { setLoading(false); return; }
-    fetch(`/api/escalation?pm_id=${id}`, { credentials: "include" })
-      .then((r) => r.json())
-      .then((data) => { setRows(data); setLoading(false); })
+    if (!id) {
+      setLoading(false);
+      return;
+    }
+    getEscalation(id)
+      .then((data) => {
+        setRows(data);
+        setLoading(false);
+      })
       .catch(() => setLoading(false));
   }, []);
 
@@ -49,93 +38,147 @@ export default function EscalationPage() {
   const low     = rows.filter((r) => r.escalation_risk === "low");
   const healthy = rows.filter((r) => r.escalation_risk === "healthy");
 
-  function renderGroup(title: string, items: EscalationRow[]) {
-    if (!items.length) return null;
-    const cfg = RISK_CONFIG[items[0].escalation_risk] || RISK_CONFIG.unknown;
-    return (
-      <div className="mb-6">
-        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{title}</p>
-        <div className="space-y-2">
-          {items.map((row) => {
-            const clientKey = row.client_company || row.client_name;
-            const isOpen = expanded[row.id];
-            const date = new Date(row.meeting_date || "").toLocaleDateString("en-US", { month: "short", day: "numeric" });
-            return (
-              <div key={row.id} className={`border ${cfg.border} rounded-xl overflow-hidden`}>
-                <button
-                  onClick={() => setExpanded((prev) => ({ ...prev, [row.id]: !prev[row.id] }))}
-                  className={`w-full flex items-center gap-3 px-4 py-3 ${cfg.bg} text-left`}
-                >
-                  <span className="text-base">{cfg.dot}</span>
-                  <div className="flex-1 min-w-0">
-                    <span className={`font-medium text-sm ${cfg.text}`}>{clientKey}</span>
-                    <span className="text-xs text-gray-400 ml-2">{row.meeting_type?.replace(/_/g, " ")}</span>
-                  </div>
-                  <span className="text-xs text-gray-400 shrink-0">{date}</span>
-                  <span className="text-xs text-gray-400">{isOpen ? "▲" : "▼"}</span>
-                </button>
-                {isOpen && (
-                  <div className="px-4 py-3 bg-white border-t border-gray-100">
-                    {row.sentiment_summary && (
-                      <p className="text-sm text-gray-700 mb-3">{row.sentiment_summary}</p>
-                    )}
-                    {row.risk_signals && row.risk_signals.length > 0 && (
-                      <div>
-                        <p className="text-xs font-medium text-gray-500 mb-1">Signals detected:</p>
-                        <ul className="space-y-1">
-                          {row.risk_signals.map((signal, i) => (
-                            <li key={i} className="text-xs text-gray-600 flex gap-2">
-                              <span className="text-gray-400">•</span>
-                              <span>{signal}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    <a
-                      href={`/dashboard/history`}
-                      className="text-xs text-blue-600 hover:underline mt-3 block"
-                    >
-                      View full history →
-                    </a>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
+  const columns: KanbanColumn<EscalationRow>[] = useMemo(
+    () => [
+      { key: "high",    title: "High",    accent: "red",     items: high },
+      { key: "medium",  title: "Medium",  accent: "amber",   items: medium },
+      { key: "low",     title: "Low",     accent: "yellow",  items: low },
+      { key: "healthy", title: "Healthy", accent: "emerald", items: healthy },
+    ],
+    [high, medium, low, healthy]
+  );
+
+  const openDetail = (row: EscalationRow) =>
+    drawer.open(<EscalationDetail row={row} />, { title: row.client_company || row.client_name });
+
+  const moveRisk = async (id: string, to: RiskLevel) => {
+    const prev = rows;
+    setRows((p) => p.map((r) => (r.id === id ? { ...r, escalation_risk: to } : r)));
+    try {
+      await updateDraftRisk(id, to);
+    } catch {
+      setRows(prev);
+    }
+  };
 
   return (
     <>
-      <Nav />
-      <main className="min-h-screen bg-gray-50 px-4 pt-8 pb-16">
-        <div className="max-w-2xl mx-auto">
-          <div className="mb-6">
-            <h1 className="text-2xl font-semibold text-gray-900">Escalation Radar</h1>
-            <p className="text-gray-500 text-sm mt-1">Customer health across your accounts — updated after each meeting</p>
+      <SubNav
+        title="Escalation Radar"
+        subtitle={`${rows.length} accounts · ${high.length} high · ${medium.length + low.length} monitor`}
+        views={[
+          { key: "board", label: "Board", icon: "▦" },
+          { key: "list",  label: "List",  icon: "≡" },
+        ]}
+        activeView={view}
+        onViewChange={(v) => setView(v as View)}
+      />
+
+      {loading ? (
+        <p className="text-gray-400 text-sm text-center py-12">Loading…</p>
+      ) : rows.length === 0 ? (
+        <div className="px-5 py-4">
+          <div className="bg-white border border-gray-200 rounded-lg p-8 text-center">
+            <p className="text-gray-500 text-sm">No escalation data yet.</p>
+            <p className="text-gray-400 text-xs mt-1">Scores appear automatically after meetings are processed.</p>
           </div>
-
-          {loading && <p className="text-gray-400 text-sm text-center py-12">Loading…</p>}
-
-          {!loading && rows.length === 0 && (
-            <div className="bg-white border border-gray-200 rounded-xl p-8 text-center">
-              <p className="text-gray-400 text-sm">No escalation data yet.</p>
-              <p className="text-gray-300 text-xs mt-1">Scores appear automatically after meetings are processed.</p>
+        </div>
+      ) : view === "board" ? (
+        <KanbanBoard
+          columns={columns}
+          // Drag = manual override of the AI-derived risk_level.
+          onMove={(id, _from, to) => moveRisk(id, to as RiskLevel)}
+          renderCard={(r) => (
+            <div onClick={() => openDetail(r)} className="cursor-pointer">
+              <p className="font-medium text-gray-900 text-[12.5px] leading-snug">
+                {r.client_company || r.client_name}
+              </p>
+              {r.sentiment_summary && (
+                <p className="text-[11px] text-gray-500 mt-1 line-clamp-2">{r.sentiment_summary}</p>
+              )}
+              <div className="mt-1.5 flex items-center justify-between text-[10.5px] text-gray-400">
+                <span>{r.meeting_type?.replace(/_/g, " ")}</span>
+                <span>{new Date(r.meeting_date || "").toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
+              </div>
             </div>
           )}
-
-          {!loading && rows.length > 0 && (
-            <>
-              {renderGroup("Needs immediate attention", high)}
-              {renderGroup("Monitor closely", [...medium, ...low])}
-              {renderGroup("Healthy", healthy)}
-            </>
-          )}
+        />
+      ) : (
+        <div className="px-5 py-4 max-w-[920px] space-y-4">
+          {[
+            { label: "High", rows: high,    tone: "high" as const },
+            { label: "Monitor closely", rows: [...medium, ...low], tone: "medium" as const },
+            { label: "Healthy", rows: healthy, tone: "healthy" as const },
+          ].map((g) => g.rows.length === 0 ? null : (
+            <section key={g.label}>
+              <p className="text-[10.5px] uppercase tracking-wide font-semibold text-gray-500 mb-1.5">
+                {g.label} · {g.rows.length}
+              </p>
+              <ul className="bg-white border border-gray-200 rounded-lg overflow-hidden divide-y divide-gray-100">
+                {g.rows.map((r) => (
+                  <li key={r.id}>
+                    <button
+                      onClick={() => openDetail(r)}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 row-hover text-left"
+                    >
+                      <StatusPill tone={r.escalation_risk}>{r.escalation_risk}</StatusPill>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[12.5px] font-medium text-gray-900 truncate">
+                          {r.client_company || r.client_name}
+                        </p>
+                        {r.sentiment_summary && (
+                          <p className="text-[11px] text-gray-500 truncate">{r.sentiment_summary}</p>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-gray-400 shrink-0">
+                        {new Date(r.meeting_date || "").toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
         </div>
-      </main>
+      )}
     </>
+  );
+}
+
+function EscalationDetail({ row }: { row: EscalationRow }) {
+  return (
+    <div className="p-5 space-y-4 text-[13px]">
+      <div className="flex items-center gap-2">
+        <StatusPill tone={row.escalation_risk}>{row.escalation_risk}</StatusPill>
+        <span className="text-xs text-gray-500">
+          {row.meeting_type?.replace(/_/g, " ")} · {new Date(row.meeting_date || "").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+        </span>
+      </div>
+
+      {row.sentiment_summary && (
+        <section>
+          <p className="text-[10.5px] uppercase tracking-wide font-semibold text-gray-500 mb-1">Sentiment</p>
+          <p className="text-gray-800">{row.sentiment_summary}</p>
+        </section>
+      )}
+
+      {row.risk_signals && row.risk_signals.length > 0 && (
+        <section>
+          <p className="text-[10.5px] uppercase tracking-wide font-semibold text-gray-500 mb-1">Signals detected</p>
+          <ul className="space-y-1.5">
+            {row.risk_signals.map((s, i) => (
+              <li key={i} className="flex gap-2 text-gray-700">
+                <span className="text-gray-300">•</span>
+                <span>{s}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <a href="/dashboard/history" className="inline-block text-xs text-indigo-600 hover:underline">
+        View meeting history →
+      </a>
+    </div>
   );
 }

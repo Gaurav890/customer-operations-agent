@@ -3,22 +3,12 @@ Call 1 of 2 Claude calls per meeting.
 Parses raw transcript + metadata into a structured context dict.
 """
 import json
-import os
 import re
 
-import anthropic
-
-_client = None
+from agent.anthropic_client import get_anthropic_client
 
 
-def _get_client() -> anthropic.Anthropic:
-    global _client
-    if _client is None:
-        _client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-    return _client
-
-
-def extract_context(transcript: str, metadata: dict) -> dict:
+def extract_context(transcript: str, metadata: dict, pm_id: str | None = None) -> dict:
     """
     Returns a dict with keys:
       client_name, client_company, client_email, meeting_type,
@@ -50,7 +40,7 @@ Return ONLY valid JSON with this exact structure:
   "next_steps": "suggested follow-up"
 }}"""
 
-    message = _get_client().messages.create(
+    message = get_anthropic_client(pm_id).messages.create(
         model="claude-sonnet-4-5",
         max_tokens=4096,
         messages=[{"role": "user", "content": prompt}],

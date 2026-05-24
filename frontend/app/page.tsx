@@ -1,12 +1,18 @@
 export default function LandingPage() {
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center bg-gray-50">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-10 max-w-md w-full text-center">
+    <main className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-b from-blue-50/40 via-white to-violet-50/40 px-4">
+      <div className="bg-white/80 backdrop-blur rounded-2xl shadow-sm border border-gray-200 p-10 max-w-md w-full text-center">
+        <div className="inline-flex items-center gap-2 mb-6">
+          <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-violet-500" />
+          <span className="text-lg font-semibold tracking-tight text-gray-900">
+            Followloop
+          </span>
+        </div>
         <h1 className="text-2xl font-semibold text-gray-900 mb-2">
-          FleetPanda Meeting Summary Agent
+          Meeting follow-ups, drafted for you
         </h1>
         <p className="text-gray-500 mb-8 text-sm">
-          Automatically drafts post-meeting emails in your Gmail — ready to review and send.
+          Followloop turns each Avoma meeting into a Gmail draft in your inbox — in your voice. Review and send.
         </p>
         <a
           href="/api/auth/google"
@@ -32,6 +38,9 @@ export default function LandingPage() {
           </svg>
           Sign in with Google
         </a>
+        <p className="text-xs text-gray-400 mt-6">
+          Restricted to @fleetpanda.com accounts.
+        </p>
       </div>
     </main>
   );

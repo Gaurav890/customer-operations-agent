@@ -46,6 +46,41 @@ def set_onboarding_complete(pm_id: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Per-PM Anthropic key (BYOK)
+# ---------------------------------------------------------------------------
+
+def set_pm_anthropic_key(pm_id: str, encrypted_key: str, last4: str) -> None:
+    """Store the Fernet-encrypted Anthropic key and a non-sensitive last-4 for UI display."""
+    get_db().table("pms").update({
+        "anthropic_api_key_encrypted": encrypted_key,
+        "anthropic_api_key_last4": last4,
+    }).eq("id", pm_id).execute()
+
+
+def clear_pm_anthropic_key(pm_id: str) -> None:
+    """Remove the PM's stored Anthropic key — subsequent calls fall back to the env-var key."""
+    get_db().table("pms").update({
+        "anthropic_api_key_encrypted": None,
+        "anthropic_api_key_last4": None,
+    }).eq("id", pm_id).execute()
+
+
+def get_pm_anthropic_key_encrypted(pm_id: str) -> str | None:
+    """Return the stored ciphertext (or None if no key set). Caller is responsible for decryption."""
+    res = (
+        get_db()
+        .table("pms")
+        .select("anthropic_api_key_encrypted")
+        .eq("id", pm_id)
+        .limit(1)
+        .execute()
+    )
+    if not res.data:
+        return None
+    return res.data[0].get("anthropic_api_key_encrypted")
+
+
+# ---------------------------------------------------------------------------
 # OAuth tokens
 # ---------------------------------------------------------------------------
 
@@ -163,6 +198,18 @@ def delete_style_sample(sample_id: str) -> None:
     get_db().table("style_samples").delete().eq("id", sample_id).execute()
 
 
+def get_style_sample(sample_id: str) -> dict | None:
+    res = (
+        get_db()
+        .table("style_samples")
+        .select("*")
+        .eq("id", sample_id)
+        .limit(1)
+        .execute()
+    )
+    return res.data[0] if res.data else None
+
+
 # ---------------------------------------------------------------------------
 # Draft history
 # ---------------------------------------------------------------------------
@@ -229,13 +276,30 @@ def save_draft(
     return res.data[0] if res.data else None
 
 
+DRAFT_STATUSES = ("pending", "sent", "discarded")
+
+
 def update_draft_status(
     draft_id: str, status: str, sent_draft: str | None = None
 ) -> None:
+    if status not in DRAFT_STATUSES:
+        raise ValueError(f"invalid draft status: {status}")
     update: dict[str, Any] = {"status": status}
     if sent_draft is not None:
         update["sent_draft"] = sent_draft
     get_db().table("draft_history").update(update).eq("id", draft_id).execute()
+
+
+RISK_LEVELS = ("high", "medium", "low", "healthy")
+
+
+def override_draft_risk(draft_id: str, risk_level: str) -> None:
+    """Manual override of the AI-derived escalation_risk for a draft."""
+    if risk_level not in RISK_LEVELS:
+        raise ValueError(f"invalid risk_level: {risk_level}")
+    get_db().table("draft_history").update(
+        {"escalation_risk": risk_level}
+    ).eq("id", draft_id).execute()
 
 
 def update_draft_edit_info(
@@ -461,9 +525,28 @@ def get_tasks(pm_id: str) -> list[dict]:
     return res.data
 
 
+def get_task(task_id: str) -> dict | None:
+    res = (
+        get_db()
+        .table("tasks")
+        .select("*")
+        .eq("id", task_id)
+        .limit(1)
+        .execute()
+    )
+    return res.data[0] if res.data else None
+
+
+TASK_STATUSES = ("pending", "in_progress", "blocked", "done", "archived")
+
+
 def update_task_status(task_id: str, status: str) -> None:
+    if status not in TASK_STATUSES:
+        raise ValueError(f"invalid task status: {status}")
     update: dict[str, Any] = {"status": status}
-    if status == "done":
+    # completed_at tracks the "first time this was resolved" — set on done/archived,
+    # cleared if the PM drags it back to an open lane.
+    if status in ("done", "archived"):
         update["completed_at"] = datetime.now(timezone.utc).isoformat()
     else:
         update["completed_at"] = None
@@ -562,6 +645,120 @@ def prune_old_transcripts(cutoff: datetime) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Admin / team roll-ups
+# ---------------------------------------------------------------------------
+
+def list_pms() -> list[dict]:
+    """All PMs (admin view). Ordered by created_at desc."""
+    res = (
+        get_db()
+        .table("pms")
+        .select("id, email, name, onboarding_complete, is_admin, slack_user_id, created_at")
+        .order("created_at", desc=True)
+        .execute()
+    )
+    return res.data
+
+
+def get_team_summary(days: int = 7) -> list[dict]:
+    """
+    Per-PM roll-up for the admin dashboard:
+      - drafts generated in the last `days`
+      - drafts sent (status='sent') in that window
+      - edit rate among sent drafts
+      - latest meeting date
+      - count of high-risk escalations in window
+    One row per PM. Pure Python aggregation over the recent draft set.
+    """
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+    pms = list_pms()
+    drafts_res = (
+        get_db()
+        .table("draft_history")
+        .select(
+            "pm_id, status, was_edited, escalation_risk, meeting_date, created_at"
+        )
+        .gt("created_at", cutoff)
+        .execute()
+    )
+    drafts = drafts_res.data
+
+    by_pm: dict[str, dict] = {p["id"]: {
+        "pm_id": p["id"],
+        "name": p["name"],
+        "email": p["email"],
+        "onboarding_complete": p["onboarding_complete"],
+        "is_admin": p["is_admin"],
+        "drafts_generated": 0,
+        "drafts_sent": 0,
+        "drafts_edited": 0,
+        "escalations_high": 0,
+        "last_meeting": None,
+    } for p in pms}
+
+    for d in drafts:
+        bucket = by_pm.get(d["pm_id"])
+        if not bucket:
+            continue
+        bucket["drafts_generated"] += 1
+        if d.get("status") == "sent":
+            bucket["drafts_sent"] += 1
+            if d.get("was_edited"):
+                bucket["drafts_edited"] += 1
+        if d.get("escalation_risk") == "high":
+            bucket["escalations_high"] += 1
+        meeting_date = d.get("meeting_date")
+        if meeting_date and (bucket["last_meeting"] is None or meeting_date > bucket["last_meeting"]):
+            bucket["last_meeting"] = meeting_date
+
+    rows = list(by_pm.values())
+    for r in rows:
+        sent = r["drafts_sent"]
+        r["edit_rate"] = (r["drafts_edited"] / sent) if sent else None
+    rows.sort(key=lambda r: (-r["drafts_generated"], r["name"]))
+    return rows
+
+
+def get_team_escalations() -> list[dict]:
+    """
+    Cross-PM escalation roll-up: latest meeting per (pm, client) with risk_level
+    not in ('healthy','unknown',''). Used by /api/admin/escalations.
+    """
+    res = (
+        get_db()
+        .table("draft_history")
+        .select(
+            "id, pm_id, client_name, client_company, meeting_type, meeting_date, "
+            "escalation_risk, risk_signals, sentiment_summary, created_at, "
+            "pms(name, email)"
+        )
+        .not_.in_("escalation_risk", ["unknown", "", "healthy"])
+        .order("meeting_date", desc=True)
+        .limit(200)
+        .execute()
+    )
+
+    # Dedup: latest entry per (pm_id, client_company || client_name)
+    seen: set[tuple] = set()
+    rows = []
+    for row in res.data:
+        key = (row["pm_id"], (row.get("client_company") or row.get("client_name") or "").lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        # Flatten the joined pms data
+        pm = row.pop("pms", None) or {}
+        row["pm_name"] = pm.get("name", "")
+        row["pm_email"] = pm.get("email", "")
+        rows.append(row)
+
+    order = {"high": 0, "medium": 1, "low": 2}
+    rows.sort(key=lambda r: order.get(r.get("escalation_risk", "low"), 3))
+    return rows
+
+
+# ---------------------------------------------------------------------------
 # Sessions
 # ---------------------------------------------------------------------------
 
@@ -582,3 +779,7 @@ def get_session(token: str) -> dict | None:
         .execute()
     )
     return res.data[0] if res.data else None
+
+
+def delete_session(token: str) -> None:
+    get_db().table("sessions").delete().eq("token", token).execute()

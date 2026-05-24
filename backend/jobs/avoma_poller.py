@@ -37,12 +37,19 @@ from integrations.slack import notify_pm, notify_eng_alert, post_internal_note
 
 AVOMA_BASE = "https://api.avoma.com/v1"
 POLL_INTERVAL_SECONDS = 5 * 60   # 5 minutes
+# When the API returns an auth/plan error (401/403), back off to hourly polls
+# instead of hammering every 5 min. Resumes normal cadence on first success.
+AUTH_ERROR_BACKOFF_SECONDS = 60 * 60  # 1 hour
 # Avoma filters /transcriptions/ by meeting START TIME, not transcription-ready time.
 # Transcription processing can take 30-60 min after meeting end.
 # We always look back 4 hours so a meeting that started up to 4h ago is caught
 # whenever its transcription finally becomes available.
 # Deduplication via get_draft_by_avoma_id makes this safe — no double-drafts.
 LOOKBACK_BUFFER_SECONDS = 4 * 60 * 60  # 4 hours
+
+# Tracks the most recent auth-error status (401/403) so we can suppress duplicate
+# logs and back off polling until the situation changes. None = healthy.
+_auth_error_status: int | None = None
 
 # File that stores the ISO timestamp of the last successful poll.
 # Lives next to this file so it persists across restarts.
@@ -175,6 +182,7 @@ def poll_once() -> None:
 
     print(f"[avoma_poller] Checking for transcriptions from {from_dt.isoformat()} to {now.isoformat()}")
 
+    global _auth_error_status
     try:
         data = _get("/transcriptions/", params={
             "from_date": from_dt.isoformat(),
@@ -182,8 +190,20 @@ def poll_once() -> None:
             "page_size": 50,
         })
     except requests.HTTPError as e:
+        status = e.response.status_code if e.response is not None else None
+        if status in (401, 403):
+            if _auth_error_status != status:
+                print(f"[avoma_poller] Avoma API returned {status} — auth/plan issue. Backing off to hourly polls until this clears. ({e})")
+                _auth_error_status = status
+            # Otherwise: same auth error as last time; stay silent.
+            return
+        # Non-auth errors are logged every time (could be transient).
         print(f"[avoma_poller] API error fetching transcriptions: {e}")
         return
+
+    if _auth_error_status is not None:
+        print(f"[avoma_poller] Avoma API recovered from {_auth_error_status} — resuming normal polling")
+        _auth_error_status = None
 
     transcriptions = data.get("results", data) if isinstance(data, dict) else data
     print(f"[avoma_poller] Found {len(transcriptions)} transcription(s)")
@@ -233,22 +253,10 @@ def _process_transcription(txn: dict, meeting_uuid: str) -> None:
         "attendees": attendees,
     }
 
-    # Extract context once — same for all PMs
-    context = extract_context(transcript_text, metadata)
-
-    # Analyze escalation risk once — shared across all PMs for this meeting
-    escalation_result = {"risk_level": "unknown", "signals": [], "sentiment_summary": ""}
-    try:
-        escalation_result = analyze_escalation(
-            transcript=transcript_text,
-            context=context,
-            meeting_type=context.get("meeting_type", "other"),
-        )
-        print(f"[avoma_poller] Escalation risk: {escalation_result.get('risk_level')} — {escalation_result.get('sentiment_summary', '')[:60]}")
-    except Exception as e:
-        print(f"[avoma_poller] Escalation analysis failed (non-fatal): {e}")
-
     # --- Generate a draft for each registered, onboarded FleetPanda participant ---
+    # BYOK note: per "every PM pays full per-meeting cost" decision, extract_context
+    # and analyze_escalation now run *per PM* against their own Anthropic key (or the
+    # operator's env-var key if they haven't set one). See docs/multi-tenant.md.
     processed = 0
     for fp_email in fp_emails:
         pm = get_pm_by_email(fp_email)
@@ -268,6 +276,21 @@ def _process_transcription(txn: dict, meeting_uuid: str) -> None:
 
         print(f"[avoma_poller] Processing meeting {meeting_uuid} for PM {fp_email}")
         try:
+            # Per-PM extract + escalation (BYOK)
+            context = extract_context(transcript_text, metadata, pm_id=pm_id)
+
+            escalation_result = {"risk_level": "unknown", "signals": [], "sentiment_summary": ""}
+            try:
+                escalation_result = analyze_escalation(
+                    transcript=transcript_text,
+                    context=context,
+                    meeting_type=context.get("meeting_type", "other"),
+                    pm_id=pm_id,
+                )
+                print(f"[avoma_poller] Escalation risk ({fp_email}): {escalation_result.get('risk_level')} — {escalation_result.get('sentiment_summary', '')[:60]}")
+            except Exception as e:
+                print(f"[avoma_poller] Escalation analysis failed for {fp_email} (non-fatal): {e}")
+
             draft = _generate_draft_for_pm(pm, pm_id, context, transcript_text, metadata, meeting_uuid)
             if draft is None:
                 # save_draft hit a unique constraint violation — another process already inserted
@@ -363,6 +386,7 @@ def _generate_draft_for_pm(
             pm_name=pm.get("name", "PM"),
             context=context,
             transcript=transcript_text,
+            pm_id=pm_id,
         )
     except Exception:
         print(f"[avoma_poller] Internal note generation failed (non-fatal)")
@@ -442,7 +466,8 @@ def start_avoma_poller() -> None:
                 poll_once()
             except Exception:
                 print(f"[avoma_poller] Unexpected error:\n{traceback.format_exc()}")
-            time.sleep(POLL_INTERVAL_SECONDS)
+            sleep_for = AUTH_ERROR_BACKOFF_SECONDS if _auth_error_status else POLL_INTERVAL_SECONDS
+            time.sleep(sleep_for)
 
     t = threading.Thread(target=_loop, daemon=True, name="avoma-poller")
     t.start()

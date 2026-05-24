@@ -8,14 +8,10 @@ Claude calls per meeting:
   Call 4 (this file, extract_edit_lesson): diff → lesson for autonomous improvement
 """
 import json
-import os
 import re
 
-import anthropic
-
+from agent.anthropic_client import get_anthropic_client
 from agent.prompt_builder import build_prompts
-
-_client = None
 
 # Sample transcript used for style preview (preview_mode=True)
 SAMPLE_TRANSCRIPT = """Sarah: Hi Raj, thanks for joining today! Really excited to get Acme Corp set up on FleetPanda.
@@ -66,10 +62,6 @@ def generate_email(
     prior_meetings: list of recent drafts for same client (Enhancement 1).
     pm_feedback / previous_draft: used for in-dashboard regeneration (Enhancement 3).
     """
-    global _client
-    if _client is None:
-        _client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-
     if preview_mode:
         context = {
             "client_name": "Raj",
@@ -106,7 +98,7 @@ def generate_email(
         edit_lessons=edit_lessons,
     )
 
-    message = _client.messages.create(
+    message = get_anthropic_client(pm_id).messages.create(
         model="claude-sonnet-4-5",
         max_tokens=4096,
         system=system_prompt,
@@ -116,15 +108,14 @@ def generate_email(
     return message.content[0].text.strip()
 
 
-def generate_internal_note(pm_name: str, context: dict, transcript: str) -> str:
+def generate_internal_note(
+    pm_name: str, context: dict, transcript: str, pm_id: str | None = None
+) -> str:
     """
     Enhancement 2: Generate a short candid internal Slack note for the FleetPanda CS team.
     This is NOT sent to the client — it's posted to a shared internal channel.
     Three sections: meeting health, internal actions, flags for leadership (omit if none).
     """
-    global _client
-    if _client is None:
-        _client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
 
     fp_items = context.get("fleetpanda_action_items") or []
     fp_items_text = "\n".join(
@@ -154,7 +145,7 @@ Write exactly 2-3 sections using Slack mrkdwn format:
 
 Keep it under 150 words total. No fluff."""
 
-    message = _client.messages.create(
+    message = get_anthropic_client(pm_id).messages.create(
         model="claude-sonnet-4-5",
         max_tokens=512,
         messages=[{"role": "user", "content": prompt}],
@@ -168,15 +159,13 @@ def extract_edit_lesson(
     edit_diff: dict,
     transcript: str,
     meeting_type: str,
+    pm_id: str | None = None,
 ) -> dict:
     """
     Call 4: analyze what the PM changed and extract a reusable lesson.
     Called by edit_detection.py when was_edited=True.
     Returns a structured dict stored in draft_history.edit_lesson.
     """
-    global _client
-    if _client is None:
-        _client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
 
     removed = "\n".join(edit_diff.get("removed", []))
     added = "\n".join(edit_diff.get("added", []))
@@ -203,7 +192,7 @@ Return ONLY valid JSON with no markdown:
   "lesson": "one actionable instruction starting with a verb (e.g. 'Always include...', 'Never use...', 'When the client mentions X, include Y')"
 }}"""
 
-    message = _client.messages.create(
+    message = get_anthropic_client(pm_id).messages.create(
         model="claude-sonnet-4-5",
         max_tokens=256,
         messages=[{"role": "user", "content": prompt}],

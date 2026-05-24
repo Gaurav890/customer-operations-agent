@@ -3,8 +3,6 @@
 import { useEffect, useState } from "react";
 import { saveSlackId } from "@/lib/api";
 
-type Step = "signin" | "google" | "slack";
-
 interface StepState {
   signin: boolean;
   google: boolean;
@@ -20,7 +18,7 @@ function getCookie(name: string): string | undefined {
 
 export default function OnboardingPage() {
   const [pmId, setPmId] = useState<string>("");
-  const [pmEmail, setPmEmail] = useState<string>("");
+  const [pmEmail] = useState<string>("");
   const [completed, setCompleted] = useState<StepState>({
     signin: false,
     google: false,

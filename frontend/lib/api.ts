@@ -85,10 +85,29 @@ export const addTasks = (
     body: JSON.stringify({ pm_id: pmId, draft_id: draftId, client_name: clientName, descriptions }),
   });
 
-export const updateTaskStatus = (taskId: string, status: "pending" | "done") =>
+export type TaskStatus =
+  | "pending" | "in_progress" | "blocked" | "done" | "archived";
+
+export const updateTaskStatus = (taskId: string, status: TaskStatus) =>
   request<{ ok: boolean }>(`/api/tasks/${taskId}`, {
     method: "PATCH",
     body: JSON.stringify({ status }),
+  });
+
+export type DraftStatus = "pending" | "sent" | "discarded";
+
+export const updateDraftStatus = (draftId: string, status: DraftStatus) =>
+  request<{ ok: boolean }>(`/api/drafts/${draftId}/status`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+
+export type RiskLevel = "high" | "medium" | "low" | "healthy";
+
+export const updateDraftRisk = (draftId: string, riskLevel: RiskLevel) =>
+  request<{ ok: boolean }>(`/api/drafts/${draftId}/risk`, {
+    method: "PATCH",
+    body: JSON.stringify({ risk_level: riskLevel }),
   });
 
 // Escalation
@@ -108,6 +127,67 @@ export const exchangeGoogleCode = (code: string) =>
     method: "POST",
     body: JSON.stringify({ code }),
   });
+
+export const getMe = () =>
+  request<Me>("/api/auth/me");
+
+// Per-PM Anthropic key (BYOK)
+export const setAnthropicKey = (apiKey: string) =>
+  request<{ ok: true; last4: string }>("/api/settings/anthropic-key", {
+    method: "POST",
+    body: JSON.stringify({ api_key: apiKey }),
+  });
+
+export const clearAnthropicKey = () =>
+  request<{ ok: true }>("/api/settings/anthropic-key", {
+    method: "DELETE",
+  });
+
+// Admin (team-lead)
+export const getTeamSummary = (days = 7) =>
+  request<TeamRow[]>(`/api/admin/team?days=${days}`);
+
+export const getTeamEscalations = () =>
+  request<TeamEscalationRow[]>(`/api/admin/escalations`);
+
+export interface Me {
+  pm_id: string;
+  name: string;
+  email: string;
+  is_admin: boolean;
+  onboarding_complete: boolean;
+  slack_user_id?: string;
+  has_anthropic_key: boolean;
+  anthropic_key_last4?: string | null;
+}
+
+export interface TeamRow {
+  pm_id: string;
+  name: string;
+  email: string;
+  onboarding_complete: boolean;
+  is_admin: boolean;
+  drafts_generated: number;
+  drafts_sent: number;
+  drafts_edited: number;
+  edit_rate: number | null;
+  escalations_high: number;
+  last_meeting: string | null;
+}
+
+export interface TeamEscalationRow {
+  id: string;
+  pm_id: string;
+  pm_name: string;
+  pm_email: string;
+  client_name: string;
+  client_company?: string;
+  meeting_type: string;
+  meeting_date: string;
+  escalation_risk: "high" | "medium" | "low";
+  risk_signals?: string[];
+  sentiment_summary?: string;
+}
 
 // Types
 export interface StyleSample {
@@ -145,7 +225,7 @@ export interface Task {
   draft_id: string;
   client_name: string;
   description: string;
-  status: "pending" | "done";
+  status: TaskStatus;
   created_at: string;
   completed_at?: string;
 }

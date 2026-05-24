@@ -3,22 +3,14 @@ Call 3 of 3 Claude calls per meeting.
 Analyzes transcript for escalation risk and customer sentiment.
 """
 import json
-import os
 import re
 
-import anthropic
-
-_client = None
+from agent.anthropic_client import get_anthropic_client
 
 
-def _get_client() -> anthropic.Anthropic:
-    global _client
-    if _client is None:
-        _client = anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-    return _client
-
-
-def analyze_escalation(transcript: str, context: dict, meeting_type: str) -> dict:
+def analyze_escalation(
+    transcript: str, context: dict, meeting_type: str, pm_id: str | None = None
+) -> dict:
     """
     Analyze customer sentiment and escalation risk from a meeting transcript.
 
@@ -63,7 +55,7 @@ Return ONLY valid JSON:
 
 If the transcript is too short or unclear to assess, return risk_level "low" with an appropriate summary."""
 
-    message = _get_client().messages.create(
+    message = get_anthropic_client(pm_id).messages.create(
         model="claude-sonnet-4-5",
         max_tokens=1024,
         messages=[{"role": "user", "content": prompt}],

@@ -2,26 +2,83 @@
 @tailwind components;
 @tailwind utilities;
 
+/* --------------------------------------------------------------------------
+   Design tokens — dense, ClickUp/Linear-inspired
+   -------------------------------------------------------------------------- */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* Surfaces */
+  --bg:            #fafafa;
+  --bg-sidebar:    #f5f5f7;
+  --bg-card:       #ffffff;
+  --bg-hover:      #f3f4f6;
+  --bg-active:     #eef2ff;
+
+  /* Text */
+  --fg:            #0f172a;  /* slate-900 */
+  --fg-muted:      #64748b;  /* slate-500 */
+  --fg-subtle:     #94a3b8;  /* slate-400 */
+
+  /* Borders */
+  --border:        #e5e7eb;
+  --border-strong: #d1d5db;
+
+  /* Accents */
+  --accent:        #6366f1;  /* indigo-500 */
+  --accent-hover:  #4f46e5;
+  --accent-soft:   #eef2ff;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+* {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
+
+html, body { height: 100%; }
 
 body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: Arial, Helvetica, sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+  font-family:
+    -apple-system, BlinkMacSystemFont,
+    "Inter", "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  font-size: 13px;        /* Dense default */
+  line-height: 1.45;
 }
 
+/* Sleek scrollbars */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 6px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
+::-webkit-scrollbar-track { background: transparent; }
+
 @layer utilities {
-  .text-balance {
-    text-wrap: balance;
+  .text-balance { text-wrap: balance; }
+
+  /* Status pill base */
+  .pill {
+    @apply inline-flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wide px-1.5 py-0.5 rounded;
+  }
+  .pill-pending   { @apply bg-amber-50 text-amber-700 ring-1 ring-amber-200; }
+  .pill-sent      { @apply bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200; }
+  .pill-discarded { @apply bg-gray-100 text-gray-600 ring-1 ring-gray-200; }
+  .pill-high      { @apply bg-red-50 text-red-700 ring-1 ring-red-200; }
+  .pill-medium    { @apply bg-amber-50 text-amber-700 ring-1 ring-amber-200; }
+  .pill-low       { @apply bg-yellow-50 text-yellow-700 ring-1 ring-yellow-200; }
+  .pill-healthy   { @apply bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200; }
+  .pill-admin     { @apply bg-violet-100 text-violet-700 ring-1 ring-violet-200; }
+
+  .row-hover { @apply hover:bg-gray-50/80 transition-colors; }
+
+  .ring-focus {
+    @apply focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-1;
+  }
+
+  .drag-handle { cursor: grab; }
+  .drag-handle:active { cursor: grabbing; }
+
+  .kbd {
+    @apply inline-flex items-center justify-center text-[10.5px] font-medium text-gray-600
+           bg-gray-100 border border-gray-200 rounded px-1.5 py-0.5 min-w-[16px];
   }
 }

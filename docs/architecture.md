@@ -92,6 +92,9 @@ next@14
 react@18
 typescript
 @supabase/supabase-js
+@dnd-kit/core@^6
+@dnd-kit/sortable@^8
+@dnd-kit/utilities@^3
 ```
 Do not add dependencies without updating this file.
 

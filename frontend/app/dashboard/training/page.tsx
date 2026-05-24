@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Nav from "@/components/Nav";
+import { SubNav } from "@/components/shell/SubNav";
 import {
   getSamples,
   addSample,
@@ -97,9 +97,9 @@ export default function TrainingPage() {
 
   return (
     <>
-    <Nav />
-    <main className="min-h-screen bg-gray-50 px-4 pt-10 pb-16">
-      <div className="max-w-5xl mx-auto">
+    <SubNav title="Style Training" subtitle={`${samples.length}/10 samples`} />
+    <main className="px-5 py-5">
+      <div className="max-w-5xl">
         {needsReauth && (
           <div className="mb-5 flex items-center justify-between gap-4 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
             <p className="text-sm text-amber-800">

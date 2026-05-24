@@ -114,6 +114,7 @@ def _check_draft(draft: dict) -> None:
                         edit_diff=diff,
                         transcript=draft.get("transcript", ""),
                         meeting_type=draft.get("meeting_type", "other"),
+                        pm_id=draft.get("pm_id"),
                     )
                     update_draft_edit_lesson(draft["id"], lesson)
                     print(f"[edit_detection] Lesson: [{lesson.get('issue_type')}] {lesson.get('description','')[:80]}")

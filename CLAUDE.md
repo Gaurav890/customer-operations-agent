@@ -30,10 +30,10 @@ sessions/     Auto-updated after each session — read latest before starting
 ---
 
 ## Current status
-> **STATUS: LIVE — Avoma polling, Gmail drafts, Slack notifications, dashboard all working**
-> Completed: Tasks 01–08 + runtime fixes + enhancements (history, escalation, tasks, weekly reports, sign-out)
-> Last session: 2026-04-25 — weekly report email context (14-day meetings + Gmail auto-pull), gmail.readonly scope fix, sign-out button, report client_company OR fix
-> Next session: Verify Sommers Oil report fix; confirm Gmail auto-pull in reports; consider Railway deploy
+> **STATUS: LIVE + multi-tenant ready — session-cookie auth, domain gate, admin dashboard shipped**
+> Completed: Tasks 01–08 + runtime fixes + enhancements (history, escalation, tasks, weekly reports, sign-out) + multi-tenant shell (session middleware, is_admin role, /dashboard/admin)
+> Last session: 2026-05-24 — multi-tenant readiness (docs/multi-tenant.md, session-cookie middleware, @fleetpanda.com gate, is_admin + admin endpoints, /dashboard/admin UI, identity-aware Nav)
+> Next session: per-PM lesson visibility page, Supabase RLS, rate-limits on regenerate, audit log
 > Run backend: `cd backend && /path/to/.venv/bin/python app.py` (port 8080)
 > Run frontend: `cd frontend && npm run dev` (port 3000)
 
